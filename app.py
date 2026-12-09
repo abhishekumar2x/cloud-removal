@@ -388,6 +388,17 @@ def upscale_rgb_preview(array: np.ndarray, scale: int = 2) -> np.ndarray:
     return np.asarray(enlarged)
 
 
+def brighten_rgb_preview(array: np.ndarray, gamma: float = 0.42, gain: float = 1.08) -> np.ndarray:
+    """Brighten a display-only RGB preview without changing raster values or metrics."""
+    pixels = np.asarray(array, dtype=np.float32)
+    if pixels.ndim != 3 or pixels.shape[2] not in (3, 4):
+        raise ValueError("The preview must be an RGB or RGBA image.")
+    pixels = np.nan_to_num(pixels[:, :, :3], nan=0.0, posinf=255.0, neginf=0.0)
+    if float(np.max(pixels, initial=0)) > 1.0:
+        pixels /= 255.0
+    return np.clip(np.power(np.clip(pixels, 0, 1), gamma) * gain * 255.0, 0, 255).astype(np.uint8)
+
+
 def save_four_panel_comparison(
     panels: list[tuple[str, np.ndarray | None]],
     destination: Path,
@@ -396,14 +407,14 @@ def save_four_panel_comparison(
     """Save a labeled 2×2 cloudy/mask/reconstruction/reference PNG."""
     from PIL import Image, ImageDraw, ImageFont
 
-    gutter, header = 24, 54
+    gutter, header = 24, 84
     canvas_width = panel_size * 2 + gutter * 3
     canvas_height = (panel_size + header) * 2 + gutter * 3
     canvas = Image.new("RGB", (canvas_width, canvas_height), (244, 247, 245))
     draw = ImageDraw.Draw(canvas)
     try:
-        font = ImageFont.truetype("DejaVuSans.ttf", 28)
-        note_font = ImageFont.truetype("DejaVuSans.ttf", 22)
+        font = ImageFont.truetype("DejaVuSans.ttf", 56)
+        note_font = ImageFont.truetype("DejaVuSans.ttf", 32)
     except OSError:
         font = ImageFont.load_default()
         note_font = font
@@ -411,7 +422,7 @@ def save_four_panel_comparison(
         row, column = divmod(index, 2)
         x = gutter + column * (panel_size + gutter)
         y = gutter + row * (panel_size + header + gutter)
-        draw.text((x, y + 8), title, fill=(20, 31, 27), font=font)
+        draw.text((x, y + 12), title, fill=(20, 31, 27), font=font)
         if pixels is None:
             draw.rectangle((x, y + header, x + panel_size, y + header + panel_size), fill=(222, 229, 225))
             draw.text((x + 20, y + header + 20), "No aligned clear reference", fill=(57, 69, 63), font=note_font)
@@ -916,6 +927,7 @@ if source_file is not None:
         clear_rgb = None
         if cloud_removed is not None:
             removed_rgb, _ = display_rgb(cloud_removed, rgb_limits)
+            removed_rgb = brighten_rgb_preview(removed_rgb)
             final_output_rgb = upscale_rgb_preview(removed_rgb, 2)
             st.image(final_output_rgb, caption="Cloud-removed reconstruction · 2× upscaled preview", width="stretch")
         else:
@@ -923,6 +935,7 @@ if source_file is not None:
 
         if quality_image is not None:
             clear_rgb, _ = display_rgb(quality_image, rgb_limits)
+            clear_rgb = brighten_rgb_preview(clear_rgb)
             reference_caption = "Clear reference · same color stretch"
             if reference_scene_file is not None and quality_reference_upload is None:
                 reference_caption = "Uploaded clear reference · same color stretch"
@@ -934,7 +947,7 @@ if source_file is not None:
             reference_caption = None
 
         st.markdown('<div class="section-label">Input and reference comparison</div>', unsafe_allow_html=True)
-        st.caption("Cloudy optical input, predicted cloud mask, generated result, and clearest reference use the same display stretch.")
+        st.caption("The reconstruction and clear reference use a brighter preview stretch; source raster values and scores are unchanged.")
         preview_columns = st.columns(4, gap="small")
         with preview_columns[0]:
             st.image(downsample(original_rgb), caption="Cloudy input", width="stretch")
@@ -971,20 +984,25 @@ if source_file is not None:
             Image.fromarray(final_output_rgb, mode="RGB").save(final_output_path, format="PNG", optimize=True)
             save_four_panel_comparison(
                 [
-                    ("Cloudy Sentinel-2 input", downsample(original_rgb)),
-                    ("Predicted cloud and shadow mask", downsample(mask_rgb)),
-                    ("Hybrid temporal + learned reconstruction", downsample(removed_rgb)),
+                    ("Cloudy input", downsample(original_rgb)),
+                    ("Cloud mask", downsample(mask_rgb)),
+                    ("Reconstructed output", downsample(removed_rgb)),
                     (
-                        "Clearest aligned reference" if clear_rgb is not None else "Clear-reference image",
+                        "Expected clear image" if clear_rgb is not None else "Clear reference",
                         downsample(clear_rgb) if clear_rgb is not None else None,
                     ),
                 ],
                 comparison_output,
                 panel_size=1024,
             )
+            st.markdown('<div class="section-label">Labeled four-panel comparison</div>', unsafe_allow_html=True)
+            st.image(
+                comparison_output.read_bytes(),
+                caption="Cloudy input · cloud mask · reconstructed output · clear expected image",
+                width="stretch",
+            )
             st.caption(
-                f"Saved: `{final_output_path.relative_to(Path(__file__).resolve().parent)}` · "
-                f"`{comparison_output.relative_to(Path(__file__).resolve().parent)}` (four-panel board)."
+                f"PNG files saved under `outputs/`: `{final_output_path.name}` and `{comparison_output.name}`."
             )
 
         valid_count = int(valid.sum())
@@ -1084,12 +1102,6 @@ if source_file is not None:
                 "Download 2× final output PNG",
                 data=final_output_path.read_bytes(),
                 file_name=final_output_path.name,
-                mime="image/png",
-            )
-            st.download_button(
-                "Download four-panel comparison PNG",
-                data=comparison_output.read_bytes(),
-                file_name=comparison_output.name,
                 mime="image/png",
             )
         if details["bands"] == 13:
